@@ -37,6 +37,11 @@ class MideaHeatPumpCoordinator(DataUpdateCoordinator[dict]):
         self._last_good_data: dict = {}
         self._consecutive_failures = 0
 
+    @property
+    def consecutive_failures(self) -> int:
+        """Polls failed in a row (0 = healthy). Served from cache for the first MAX_FAILURES-1."""
+        return self._consecutive_failures
+
     async def _async_setup(self) -> None:
         """Connect to the device during first refresh."""
         await self.hass.async_add_executor_job(self.device.connect)

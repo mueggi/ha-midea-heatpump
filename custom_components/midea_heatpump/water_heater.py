@@ -68,7 +68,7 @@ class MideaDHWWaterHeater(MideaHeatPumpEntity, WaterHeaterEntity):
         """Set the DHW target temperature (confirmed working)."""
         temp = kwargs.get(ATTR_TEMPERATURE)
         if temp is not None:
-            await self.hass.async_add_executor_job(
+            await self._async_device_call(
                 self.coordinator.device.set_attribute, "dhw_target_temp", temp
             )
             await self.coordinator.async_request_refresh()

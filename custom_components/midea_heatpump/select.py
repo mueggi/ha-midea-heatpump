@@ -64,7 +64,7 @@ class MideaOperatingModeSelect(MideaHeatPumpEntity, SelectEntity):
         if option not in MODE_OPTIONS:
             return
 
-        await self.hass.async_add_executor_job(
+        await self._async_device_call(
             self.coordinator.device.set_attribute,
             "power_mode",
             {

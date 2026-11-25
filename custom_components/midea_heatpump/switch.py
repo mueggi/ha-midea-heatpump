@@ -39,7 +39,7 @@ class MideaPowerSwitch(MideaHeatPumpEntity, SwitchEntity):
             if mode in ("heat_dhw", "dhw", "heat"):
                 current_mode = mode
 
-        await self.hass.async_add_executor_job(
+        await self._async_device_call(
             self.coordinator.device.set_attribute,
             "power_mode",
             {
@@ -60,7 +60,7 @@ class MideaPowerSwitch(MideaHeatPumpEntity, SwitchEntity):
             if mode in ("heat_dhw", "dhw", "heat"):
                 current_mode = mode
 
-        await self.hass.async_add_executor_job(
+        await self._async_device_call(
             self.coordinator.device.set_attribute,
             "power_mode",
             {
@@ -104,7 +104,7 @@ class MideaEcoSwitch(MideaHeatPumpEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs) -> None:
         """Turn on ECO mode."""
-        await self.hass.async_add_executor_job(
+        await self._async_device_call(
             self.coordinator.device.set_attribute, "eco_mode", True
         )
         self._attr_is_on = True
@@ -112,7 +112,7 @@ class MideaEcoSwitch(MideaHeatPumpEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs) -> None:
         """Turn off ECO mode."""
-        await self.hass.async_add_executor_job(
+        await self._async_device_call(
             self.coordinator.device.set_attribute, "eco_mode", False
         )
         self._attr_is_on = False
@@ -130,7 +130,7 @@ class MideaSilentSwitch(MideaHeatPumpEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs) -> None:
         """Turn on silent mode."""
-        await self.hass.async_add_executor_job(
+        await self._async_device_call(
             self.coordinator.device.set_attribute, "silent_mode", True
         )
         self._attr_is_on = True
@@ -138,7 +138,7 @@ class MideaSilentSwitch(MideaHeatPumpEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs) -> None:
         """Turn off silent mode."""
-        await self.hass.async_add_executor_job(
+        await self._async_device_call(
             self.coordinator.device.set_attribute, "silent_mode", False
         )
         self._attr_is_on = False
@@ -156,7 +156,7 @@ class MideaDisinfectSwitch(MideaHeatPumpEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs) -> None:
         """Turn on disinfect mode."""
-        await self.hass.async_add_executor_job(
+        await self._async_device_call(
             self.coordinator.device.set_attribute, "disinfect", True
         )
         self._attr_is_on = True
@@ -164,7 +164,7 @@ class MideaDisinfectSwitch(MideaHeatPumpEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs) -> None:
         """Turn off disinfect mode."""
-        await self.hass.async_add_executor_job(
+        await self._async_device_call(
             self.coordinator.device.set_attribute, "disinfect", False
         )
         self._attr_is_on = False

@@ -65,7 +65,7 @@ class MideaHeatingClimate(MideaHeatPumpEntity, ClimateEntity):
         """Set the heating water flow target temperature."""
         temp = kwargs.get(ATTR_TEMPERATURE)
         if temp is not None:
-            await self.hass.async_add_executor_job(
+            await self._async_device_call(
                 self.coordinator.device.set_attribute, "heat_target_temp", temp
             )
             await self.coordinator.async_request_refresh()
