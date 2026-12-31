@@ -15,11 +15,10 @@ Other Midea ATW heat pumps using device type 0xC3 may work but are untested.
 |--------|----------|------|-------|-------|
 | **Power** | `switch` | Yes | Yes | Main power on/off for entire heat pump |
 | **Operating Mode** | `select` | Yes | Yes | DHW Only / Heat Only / Heat + DHW |
-| DHW Water Heater | `water_heater` | Current + target temp | Target temp | Confirmed working |
+| DHW Water Heater | `water_heater` | Current + target temp | Target temp | 45–60°C |
 | Heating | `climate` | Current + target temp | Target temp | Heating water flow target (25–55°C) |
 | DHW Tank Temperature | `sensor` | Yes | - | Live sensor |
 | Water Circuit Temperature | `sensor` | Yes | - | Live sensor |
-| Outdoor Temperature | `sensor` | Yes | - | Live sensor |
 | ECO Mode | `switch` | - | Yes | Assumed state |
 | Silent Mode | `switch` | - | Yes | Assumed state |
 | Disinfect | `switch` | - | Yes | Assumed state |
@@ -37,6 +36,8 @@ The **Operating Mode** selector allows you to control how the heat pump operates
 The **Power** switch provides a convenient way to turn the entire heat pump on or off:
 - **ON**: Restores operation to Heat + DHW mode
 - **OFF**: Disables all zones and DHW production
+
+**Ignored writes**: in DHW Only mode the unit ignores the heating target, and in Heat Only mode it ignores the DHW target. DHW targets above 55°C were not applied on the tested unit.
 
 **Note**: Individual zone powers (zone1_power, zone2_power, dhw_power) are read from the device and used to determine the current operating mode.
 
@@ -111,7 +112,7 @@ If cloud login is not available, you can enter connection details manually. You'
 
 **Temperature values seem wrong:**
 - Sensor temps use XC0 encoding: `(raw - 50) / 2`
-- DHW target uses linear encoding: `raw - 99`
+- DHW target shares a byte with the operating mode: low nibble + 45 (45–60°C), mode in the high nibble
 - Heating target uses: `raw / 2 + 9`
 - If you see raw byte values instead of temperatures, something went wrong with the response parsing.
 

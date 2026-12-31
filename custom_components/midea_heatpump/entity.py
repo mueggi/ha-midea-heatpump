@@ -1,5 +1,6 @@
 """Base entity for Midea ATW Heat Pump."""
 
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -24,3 +25,14 @@ class MideaHeatPumpEntity(CoordinatorEntity[MideaHeatPumpCoordinator]):
             manufacturer="Midea",
             model="FlexFit ATW R32",
         )
+
+    async def _async_device_call(self, func, *args):
+        """Run a blocking device command; report failures instead of swallowing them.
+
+        The service call then fails visibly (UI, REST 500, automation trace) and callers such as the
+        heat pump optimizer know the write did not happen.
+        """
+        try:
+            return await self.hass.async_add_executor_job(func, *args)
+        except (ConnectionError, OSError, TimeoutError, ValueError) as err:
+            raise HomeAssistantError(f"Heat pump did not accept the command: {err}") from err

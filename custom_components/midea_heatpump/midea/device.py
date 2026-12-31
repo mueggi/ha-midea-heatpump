@@ -12,12 +12,12 @@ from .security import (
 )
 from .message import (
     build_query_status,
-    build_query_basic,
     build_set_command,
     build_set_eco,
     build_set_silent,
     build_set_disinfect,
     build_set_power_mode,
+    MODE_NIBBLES,
     parse_response,
 )
 
@@ -204,8 +204,32 @@ class MideaATWDevice:
             pass
         return {}
 
+    def _require_current_state(self) -> dict:
+        """Read the unit's current C0 state for echoing in a SET — never guess.
+
+        A SET carries both targets, so the other one must be echoed. If the read fails the old code
+        used made-up values (DHW 47 °C, heating 40 °C) and silently overwrote the real targets
+        (seen 2026-11-25), or sent a frame the unit ignored. Retry once on a fresh connection, then
+        raise so Home Assistant and automations see the failure.
+        """
+        for attempt in (1, 2):
+            current = self._query_current_state()
+            if current:
+                return current
+            if attempt == 1:
+                try:
+                    self._do_connect()
+                except Exception as err:  # noqa: BLE001 - retry below decides
+                    _LOGGER.debug("Reconnect before retrying the state read failed: %s", err)
+        raise ConnectionError(
+            "heat pump did not report its current state; write not sent (refusing to guess the other targets)"
+        )
+
     def query_status(self) -> dict:
-        """Query device status. Merges C0 + basic body data. Thread-safe."""
+        """Query device status (C0 body). Thread-safe.
+
+        The standard C3 basic query is not sent: this unit never answers it.
+        """
         with self._lock:
             state = {}
 
@@ -216,27 +240,17 @@ class MideaATWDevice:
                     state.update(r)
                     break
 
-            # Basic status (power, mode, zone states) - if available
-            try:
-                responses = self._send_and_receive(build_query_basic())
-                for r in responses:
-                    if r.get("body_type") == 0x01:
-                        state.update(r)
-                        break
-            except (ConnectionError, OSError):
-                pass  # Basic query not critical, continue with C0 data
-
             return state
 
     def set_attribute(self, name: str, value) -> dict:
         """Set a device attribute. Returns response dict. Thread-safe.
 
-        Always echoes current DHW and heating targets to prevent zeroing.
+        Temperature writes echo the current power state, operating mode and both targets.
         """
         with self._lock:
             if name in ("dhw_target_temp", "heat_target_temp"):
-                # Query current state to echo both targets
-                current = self._query_current_state()
+                # Read current state to echo both targets (raises if the unit does not answer)
+                current = self._require_current_state()
                 kwargs = {name: float(value)}
                 # Always echo the other target to prevent it being zeroed
                 if name != "dhw_target_temp":
@@ -247,6 +261,12 @@ class MideaATWDevice:
                     heat = current.get("heat_target_temp")
                     if heat is not None:
                         kwargs["heat_target_temp"] = heat
+                # Byte 2 also carries the mode: send back what the unit reports
+                kwargs["mode_nibble"] = MODE_NIBBLES.get(
+                    current.get("mode"), current.get("mode_raw", 0) >> 4
+                )
+                # Flags bit 0 is power: with it set, a temperature write switches the unit on
+                kwargs["flags"] = 0x43 if current.get("power") else 0x42
                 cmd = build_set_command(**kwargs)
 
             elif name == "eco_mode":
@@ -262,13 +282,22 @@ class MideaATWDevice:
                 # Value should be a dict with: power (bool), mode (str: "heat_dhw", "dhw", "heat")
                 if not isinstance(value, dict):
                     raise ValueError("power_mode value must be a dict")
-                # Query current state to preserve temperatures
-                current = self._query_current_state()
+                # Read current state to preserve temperatures (raises if the unit does not answer)
+                current = self._require_current_state()
+                dhw = current.get("dhw_target_temp")
+                heat = current.get("heat_target_temp")
+                if dhw is None or heat is None:
+                    # The unit answered but does not report a target (e.g. heating target in DHW-only
+                    # mode): fall back to a default for that field only, and say so.
+                    _LOGGER.warning(
+                        "Unit reports no %s target; using a default for the power/mode command",
+                        "DHW" if dhw is None else "heating",
+                    )
                 cmd = build_set_power_mode(
                     power=value.get("power", True),
                     mode=value.get("mode", "heat_dhw"),
-                    dhw_target_temp=int(current.get("dhw_target_temp", 47)),
-                    heat_target_temp=current.get("heat_target_temp", 40.0),
+                    dhw_target_temp=int(dhw if dhw is not None else 47),
+                    heat_target_temp=heat if heat is not None else 40.0,
                 )
 
             else:

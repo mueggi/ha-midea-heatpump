@@ -9,9 +9,11 @@ from custom_components.midea_heatpump.midea.device import MideaATWDevice, Packet
 from custom_components.midea_heatpump.midea.security import LocalSecurity
 from custom_components.midea_heatpump.midea.message import (
     build_frame,
+    build_set_command,
+    parse_frame,
     DEVICE_TYPE_C3,
     MessageType,
-    _encode_temp_target,
+    _encode_mode_dhw,
     _encode_temp_xc0,
     _encode_temp_heat,
 )
@@ -166,7 +168,7 @@ class TestDeviceQueryStatus:
         c0_body = bytearray(25)
         c0_body[0] = 0xC0
         c0_body[1] = 0x01
-        c0_body[2] = _encode_temp_target(47)
+        c0_body[2] = _encode_mode_dhw(0x9, 47)
         c0_body[11] = _encode_temp_xc0(35.0)
         c0_body[12] = _encode_temp_xc0(45.0)
         c0_body[18] = _encode_temp_heat(39.0)
@@ -228,11 +230,11 @@ class TestDeviceSetAttribute:
         device._security._tcp_key = b"\x00" * 16
         return device, mock_sock
 
-    def _make_c0_response(self, device, dhw_target=47, heat_target=39.0):
+    def _make_c0_response(self, device, dhw_target=47, heat_target=39.0, mode_nibble=0x9, power=True):
         c0_body = bytearray(25)
         c0_body[0] = 0xC0
-        c0_body[1] = 0x01
-        c0_body[2] = _encode_temp_target(dhw_target)
+        c0_body[1] = int(power)
+        c0_body[2] = _encode_mode_dhw(mode_nibble, dhw_target)
         c0_body[18] = _encode_temp_heat(heat_target)
         aa_frame = build_frame(DEVICE_TYPE_C3, MessageType.SET, bytes(c0_body))
         packet = PacketBuilder.build(FAKE_DEVICE_ID, aa_frame)
@@ -280,6 +282,101 @@ class TestDeviceSetAttribute:
         mock_sock.recv.side_effect = [encrypted, encrypted]
         device.set_attribute("heat_target_temp", 42.0)
         assert mock_sock.send.call_count == 2
+
+
+class TestTemperatureWriteKeepsMode:
+    """A temperature write used to switch "heat" or "dhw" back to "heat_dhw"."""
+
+    @pytest.mark.parametrize("reported,sent", [
+        (0x5, 0x5), (0x4, 0x5),   # heat only
+        (0x7, 0x7),               # DHW only
+        (0x9, 0x9), (0x8, 0x9),   # heat + DHW
+        (0x2, 0x2),               # unknown: passed through unchanged
+    ])
+    @pytest.mark.parametrize("name,value", [("heat_target_temp", 38.0), ("dhw_target_temp", 50)])
+    def test_mode_is_echoed(self, reported, sent, name, value):
+        device, sock = TestDeviceSetAttribute()._setup_connected_device()
+        sock.recv.return_value = TestDeviceSetAttribute()._make_c0_response(
+            device, dhw_target=48, mode_nibble=reported
+        )
+        with patch(
+            "custom_components.midea_heatpump.midea.device.build_set_command",
+            wraps=build_set_command,
+        ) as build:
+            device.set_attribute(name, value)
+        frame = build_set_command(**build.call_args.kwargs)
+        dhw = 50 if name == "dhw_target_temp" else 48
+        assert parse_frame(frame)["body"][2] == sent << 4 | (dhw - 45)
+
+
+    @pytest.mark.parametrize("power,flags", [(True, 0x43), (False, 0x42)])
+    def test_power_state_is_echoed(self, power, flags):
+        device, sock = TestDeviceSetAttribute()._setup_connected_device()
+        sock.recv.return_value = TestDeviceSetAttribute()._make_c0_response(device, power=power)
+        with patch(
+            "custom_components.midea_heatpump.midea.device.build_set_command",
+            wraps=build_set_command,
+        ) as build:
+            device.set_attribute("heat_target_temp", 38.0)
+        assert build.call_args.kwargs["flags"] == flags
+
+
+class TestPolling:
+    def test_poll_sends_only_the_status_request(self):
+        device, sock = TestDeviceSetAttribute()._setup_connected_device()
+        sock.recv.return_value = TestDeviceSetAttribute()._make_c0_response(device)
+        device.query_status()
+        assert sock.send.call_count == 1
+
+
+class TestSetNeverGuesses:
+    """A SET echoes the other targets. If the pre-read fails it must not be built from made-up values
+    (the old fallbacks DHW 47 °C / heating 40 °C overwrote real targets on 2026-11-25)."""
+
+    def _device(self):
+        helper = TestDeviceSetAttribute()
+        device, sock = helper._setup_connected_device()
+        device._do_connect = MagicMock()          # no real reconnect in tests
+        return helper, device, sock
+
+    @pytest.mark.parametrize("name,value", [("heat_target_temp", 28.0), ("dhw_target_temp", 48)])
+    def test_target_write_refused_when_state_unreadable(self, name, value):
+        _, device, sock = self._device()
+        sock.recv.return_value = b""              # unit does not answer the status query
+        with pytest.raises(ConnectionError, match="refusing to guess"):
+            device.set_attribute(name, value)
+        assert sock.send.call_count == 2          # two status queries (one retry), and NO set frame
+        device._do_connect.assert_called_once()   # retried on a fresh connection
+
+    @pytest.mark.parametrize("mode", ["heat_dhw", "dhw", "heat"])
+    def test_power_mode_refused_when_state_unreadable(self, mode):
+        _, device, sock = self._device()
+        sock.recv.return_value = b""
+        with pytest.raises(ConnectionError, match="refusing to guess"):
+            device.set_attribute("power_mode", {"power": True, "mode": mode})
+        assert sock.send.call_count == 2
+
+    def test_write_proceeds_when_the_retry_succeeds(self):
+        helper, device, sock = self._device()
+        encrypted = helper._make_c0_response(device, dhw_target=48, heat_target=39.0)
+        sock.recv.side_effect = [b"", encrypted, encrypted]   # query fails, retry query ok, SET ack
+        device.set_attribute("heat_target_temp", 28.0)
+        assert sock.send.call_count == 3                       # query, retried query, SET
+        device._do_connect.assert_called_once()
+
+    def test_failed_reconnect_does_not_hide_the_error(self):
+        _, device, sock = self._device()
+        sock.recv.return_value = b""
+        device._do_connect.side_effect = OSError("host unreachable")
+        with pytest.raises(ConnectionError, match="refusing to guess"):
+            device.set_attribute("heat_target_temp", 28.0)
+
+    def test_eco_silent_disinfect_do_not_need_a_state_read(self):
+        """These do not echo targets, so an unreadable state must not block them."""
+        helper, device, sock = self._device()
+        sock.recv.return_value = helper._make_c0_response(device)
+        device.set_attribute("eco_mode", True)
+        assert sock.send.call_count == 1
 
 
 class TestDeviceMsgId:

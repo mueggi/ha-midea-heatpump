@@ -35,8 +35,7 @@ from custom_components.midea_heatpump.midea.message import (
     _decode_temp_heat,
     _decode_temp_xc0,
     _encode_temp_xc0,
-    _decode_temp_target,
-    _encode_temp_target,
+    _encode_mode_dhw,
     _signed_temp,
     _temp_with_half,
 )
@@ -70,15 +69,15 @@ class TestTempEncodings:
         assert _decode_temp_xc0(0xFF) is None
         assert _decode_temp_xc0(0x00) is None
 
-    def test_target_roundtrip(self):
-        for temp in [30, 45, 50, 65]:
-            raw = _encode_temp_target(temp)
-            decoded = _decode_temp_target(raw)
-            assert decoded == temp
+    def test_mode_dhw_known_values(self):
+        assert _encode_mode_dhw(0x9, 47) == 0x92
+        assert _encode_mode_dhw(0x5, 45) == 0x50
+        assert _encode_mode_dhw(0x7, 60) == 0x7F
 
-    def test_target_sentinel_values(self):
-        assert _decode_temp_target(0xFF) is None
-        assert _decode_temp_target(0x00) is None
+    @pytest.mark.parametrize("temp", [30, 44, 61, 65])
+    def test_mode_dhw_out_of_range_refused(self, temp):
+        with pytest.raises(ValueError, match="outside"):
+            _encode_mode_dhw(0x9, temp)
 
     def test_heat_encode_known_values(self):
         """Verified values from docstring."""
@@ -204,13 +203,13 @@ class TestQueryBuilders:
 
 class TestSetCommands:
     def test_set_dhw_target(self):
-        frame = build_set_command(dhw_target_temp=47.0)
+        frame = build_set_command(dhw_target_temp=47.0, mode_nibble=0x9)
         parsed = parse_frame(frame)
         assert parsed["msg_type"] == MessageType.SET
         assert parsed["protocol_ver"] == 3
         body = parsed["body"]
         assert body[0] == 0x40
-        assert body[2] == _encode_temp_target(47.0)
+        assert body[2] == 0x92
 
     def test_set_heat_target(self):
         frame = build_set_command(heat_target_temp=39.0)
@@ -219,11 +218,15 @@ class TestSetCommands:
         assert body[18] == _encode_temp_heat(39.0)
 
     def test_set_both_targets(self):
-        frame = build_set_command(dhw_target_temp=50.0, heat_target_temp=42.0)
+        frame = build_set_command(dhw_target_temp=50.0, heat_target_temp=42.0, mode_nibble=0x5)
         parsed = parse_frame(frame)
         body = parsed["body"]
-        assert body[2] == _encode_temp_target(50.0)
+        assert body[2] == 0x55
         assert body[18] == _encode_temp_heat(42.0)
+
+    def test_dhw_target_without_mode_refused(self):
+        with pytest.raises(ValueError, match="mode"):
+            build_set_command(dhw_target_temp=47.0)
 
     def test_set_none_targets_are_zero(self):
         frame = build_set_command()
@@ -326,7 +329,7 @@ class TestParseC0Status:
         body = bytearray(length)
         body[0] = 0xC0
         body[1] = 0x01  # power on
-        body[2] = _encode_temp_target(47)  # DHW target
+        body[2] = 0x92  # DHW target
         body[11] = _encode_temp_xc0(35.0)  # t2 water circuit
         body[12] = _encode_temp_xc0(45.0)  # t1 DHW tank
         body[18] = _encode_temp_heat(39.0)  # heating target
@@ -495,7 +498,7 @@ class TestParseResponse:
         body = bytearray(25)
         body[0] = 0xC0
         body[1] = 0x01
-        body[2] = _encode_temp_target(47)
+        body[2] = 0x92
         frame = build_frame(DEVICE_TYPE_C3, MessageType.SET, bytes(body))
         result = parse_response(frame)
         assert result is not None
