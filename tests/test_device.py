@@ -9,9 +9,11 @@ from custom_components.midea_heatpump.midea.device import MideaATWDevice, Packet
 from custom_components.midea_heatpump.midea.security import LocalSecurity
 from custom_components.midea_heatpump.midea.message import (
     build_frame,
+    build_set_command,
+    parse_frame,
     DEVICE_TYPE_C3,
     MessageType,
-    _encode_temp_target,
+    _encode_mode_dhw,
     _encode_temp_xc0,
     _encode_temp_heat,
 )
@@ -166,7 +168,7 @@ class TestDeviceQueryStatus:
         c0_body = bytearray(25)
         c0_body[0] = 0xC0
         c0_body[1] = 0x01
-        c0_body[2] = _encode_temp_target(47)
+        c0_body[2] = _encode_mode_dhw(0x9, 47)
         c0_body[11] = _encode_temp_xc0(35.0)
         c0_body[12] = _encode_temp_xc0(45.0)
         c0_body[18] = _encode_temp_heat(39.0)
@@ -228,11 +230,11 @@ class TestDeviceSetAttribute:
         device._security._tcp_key = b"\x00" * 16
         return device, mock_sock
 
-    def _make_c0_response(self, device, dhw_target=47, heat_target=39.0):
+    def _make_c0_response(self, device, dhw_target=47, heat_target=39.0, mode_nibble=0x9):
         c0_body = bytearray(25)
         c0_body[0] = 0xC0
         c0_body[1] = 0x01
-        c0_body[2] = _encode_temp_target(dhw_target)
+        c0_body[2] = _encode_mode_dhw(mode_nibble, dhw_target)
         c0_body[18] = _encode_temp_heat(heat_target)
         aa_frame = build_frame(DEVICE_TYPE_C3, MessageType.SET, bytes(c0_body))
         packet = PacketBuilder.build(FAKE_DEVICE_ID, aa_frame)
@@ -280,6 +282,39 @@ class TestDeviceSetAttribute:
         mock_sock.recv.side_effect = [encrypted, encrypted]
         device.set_attribute("heat_target_temp", 42.0)
         assert mock_sock.send.call_count == 2
+
+
+class TestTemperatureWriteKeepsMode:
+    """A temperature write used to switch "heat" or "dhw" back to "heat_dhw"."""
+
+    @pytest.mark.parametrize("reported,sent", [
+        (0x5, 0x5), (0x4, 0x5),   # heat only
+        (0x7, 0x7),               # DHW only
+        (0x9, 0x9), (0x8, 0x9),   # heat + DHW
+        (0x2, 0x2),               # unknown: passed through unchanged
+    ])
+    @pytest.mark.parametrize("name,value", [("heat_target_temp", 38.0), ("dhw_target_temp", 50)])
+    def test_mode_is_echoed(self, reported, sent, name, value):
+        device, sock = TestDeviceSetAttribute()._setup_connected_device()
+        sock.recv.return_value = TestDeviceSetAttribute()._make_c0_response(
+            device, dhw_target=48, mode_nibble=reported
+        )
+        with patch(
+            "custom_components.midea_heatpump.midea.device.build_set_command",
+            wraps=build_set_command,
+        ) as build:
+            device.set_attribute(name, value)
+        frame = build_set_command(**build.call_args.kwargs)
+        dhw = 50 if name == "dhw_target_temp" else 48
+        assert parse_frame(frame)["body"][2] == sent << 4 | (dhw - 45)
+
+
+class TestPolling:
+    def test_poll_sends_only_the_status_request(self):
+        device, sock = TestDeviceSetAttribute()._setup_connected_device()
+        sock.recv.return_value = TestDeviceSetAttribute()._make_c0_response(device)
+        device.query_status()
+        assert sock.send.call_count == 1
 
 
 class TestSetNeverGuesses:

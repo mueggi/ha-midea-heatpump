@@ -12,12 +12,12 @@ from .security import (
 )
 from .message import (
     build_query_status,
-    build_query_basic,
     build_set_command,
     build_set_eco,
     build_set_silent,
     build_set_disinfect,
     build_set_power_mode,
+    MODE_NIBBLES,
     parse_response,
 )
 
@@ -226,7 +226,10 @@ class MideaATWDevice:
         )
 
     def query_status(self) -> dict:
-        """Query device status. Merges C0 + basic body data. Thread-safe."""
+        """Query device status (C0 body). Thread-safe.
+
+        The standard C3 basic query is not sent: this unit never answers it.
+        """
         with self._lock:
             state = {}
 
@@ -237,22 +240,12 @@ class MideaATWDevice:
                     state.update(r)
                     break
 
-            # Basic status (power, mode, zone states) - if available
-            try:
-                responses = self._send_and_receive(build_query_basic())
-                for r in responses:
-                    if r.get("body_type") == 0x01:
-                        state.update(r)
-                        break
-            except (ConnectionError, OSError):
-                pass  # Basic query not critical, continue with C0 data
-
             return state
 
     def set_attribute(self, name: str, value) -> dict:
         """Set a device attribute. Returns response dict. Thread-safe.
 
-        Always echoes current DHW and heating targets to prevent zeroing.
+        Temperature writes echo the current operating mode and both targets.
         """
         with self._lock:
             if name in ("dhw_target_temp", "heat_target_temp"):
@@ -268,6 +261,10 @@ class MideaATWDevice:
                     heat = current.get("heat_target_temp")
                     if heat is not None:
                         kwargs["heat_target_temp"] = heat
+                # Byte 2 also carries the mode: send back what the unit reports
+                kwargs["mode_nibble"] = MODE_NIBBLES.get(
+                    current.get("mode"), current.get("mode_raw", 0) >> 4
+                )
                 cmd = build_set_command(**kwargs)
 
             elif name == "eco_mode":

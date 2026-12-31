@@ -34,5 +34,5 @@ class MideaHeatPumpEntity(CoordinatorEntity[MideaHeatPumpCoordinator]):
         """
         try:
             return await self.hass.async_add_executor_job(func, *args)
-        except (ConnectionError, OSError, TimeoutError) as err:
+        except (ConnectionError, OSError, TimeoutError, ValueError) as err:
             raise HomeAssistantError(f"Heat pump did not accept the command: {err}") from err

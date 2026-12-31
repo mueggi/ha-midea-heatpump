@@ -128,6 +128,30 @@ def _decode_temp_heat(value: int) -> float | None:
     return value / 2 + 9
 
 
+# Operating mode, high nibble of byte 2 (SET and C0)
+MODE_NIBBLES = {
+    "heat_dhw": 0x9,
+    "dhw": 0x7,
+    "heat": 0x5,
+}
+
+# Byte 2 has four bits for the DHW target, offset 45
+DHW_TEMP_MIN = 45
+DHW_TEMP_MAX = 60
+
+
+def _encode_mode_dhw(mode_nibble: int, temp: float) -> int:
+    """Encode byte 2: mode << 4 | (DHW target - 45).
+
+    Out-of-range targets are refused: they would spill into the mode bits (44 °C
+    used to be written as 60 °C).
+    """
+    target = round(temp)
+    if not DHW_TEMP_MIN <= target <= DHW_TEMP_MAX:
+        raise ValueError(f"DHW target {temp} °C is outside {DHW_TEMP_MIN}-{DHW_TEMP_MAX} °C")
+    return (mode_nibble & 0x0F) << 4 | (target - DHW_TEMP_MIN)
+
+
 def build_set_command(
     dhw_target_temp: float | None = None,
     heat_target_temp: float | None = None,
@@ -135,10 +159,13 @@ def build_set_command(
     zone2_target_temp: float | None = None,
     room_target_temp: float | None = None,
     flags: int = 0x43,
+    mode_nibble: int | None = None,
 ) -> bytes:
     """Build SET command (body_type=0x40, protocol_ver=3).
 
-    DHW target (byte 2) uses linear encoding: raw = temp + 99.
+    Byte 2 carries the operating mode (high nibble) and the DHW target (low nibble,
+    temp - 45), so a DHW target can only be sent together with the unit's current
+    mode_nibble. There is no default: a fixed one switched "heat" back to "heat_dhw".
     Heating target (byte 18) uses encoding: raw = (temp - 9) * 2.
     Zone targets (bytes 4/5) unverified -- device accepts but effect unknown.
     Pass None for any temp to send 0x00 (no change).
@@ -146,7 +173,7 @@ def build_set_command(
     Body layout (26 bytes):
         [0]  = 0x40 body_type
         [1]  = flags (default 0x43: bits 0,1,6)
-        [2]  = DHW target (linear, temp + 99) or 0x00
+        [2]  = mode << 4 | (DHW target - 45), or 0x00
         [3]  = 0x00
         [4]  = zone1 target (encoding unverified) or 0x00
         [5]  = zone2 target (encoding unverified) or 0x00
@@ -158,10 +185,12 @@ def build_set_command(
         [24] = 0x05
         [25] = 0x00
     """
+    if dhw_target_temp is not None and mode_nibble is None:
+        raise ValueError("a DHW target needs the current operating mode")
     body = bytearray(26)
     body[0] = 0x40
     body[1] = flags & 0xFF
-    body[2] = _encode_temp_target(dhw_target_temp) if dhw_target_temp is not None else 0x00
+    body[2] = _encode_mode_dhw(mode_nibble, dhw_target_temp) if dhw_target_temp is not None else 0x00
     body[4] = int(zone1_target_temp) & 0xFF if zone1_target_temp is not None else 0x00
     body[5] = int(zone2_target_temp) & 0xFF if zone2_target_temp is not None else 0x00
     body[7] = int(room_target_temp * 2) & 0xFF if room_target_temp is not None else 0x00
@@ -216,17 +245,7 @@ def build_set_power_mode(
     Returns:
         AA-frame with encrypted payload
     """
-    # Mode upper nibble encoding
-    mode_nibbles = {
-        "heat_dhw": 0x9,  # Heat + DHW
-        "dhw": 0x7,       # DHW only
-        "heat": 0x5,      # Heat only
-    }
-
-    # Combine mode (upper nibble) with DHW temp (lower nibble = temp - 45)
-    mode_nibble = mode_nibbles.get(mode, 0x9)
-    temp_nibble = int(dhw_target_temp) - 45
-    mode_byte = (mode_nibble << 4) | (temp_nibble & 0x0F)
+    mode_byte = _encode_mode_dhw(MODE_NIBBLES.get(mode, MODE_NIBBLES["heat_dhw"]), dhw_target_temp)
 
     # Flags byte
     flags_byte = 0x01 if power else 0x00
@@ -500,26 +519,6 @@ def _encode_temp_xc0(temp: float) -> int:
     return int(temp * 2 + 50) & 0xFF
 
 
-def _decode_temp_target(value: int) -> int | None:
-    """Decode DHW target setpoint: temp = raw - 99.
-
-    NOT XC0 encoding. C0 byte[2] uses simple linear encoding with offset 99.
-    Sensor temps (bytes 11/12/18) still use XC0 (offset 50, /2).
-
-    Verified against all four data points:
-        raw=146 → controller=47, raw=144 → controller=45,
-        raw=148 → controller=49, raw=150 → controller=51.
-    """
-    if value == 0xFF or value == 0x00:
-        return None
-    return value - 99
-
-
-def _encode_temp_target(temp: float) -> int:
-    """Encode DHW target setpoint: raw = temp + 99."""
-    return int(temp + 99) & 0xFF
-
-
 def parse_c0_status_body(body: bytes) -> dict:
     """Parse the non-standard 0xC0 status response from this heat pump.
 
@@ -530,7 +529,7 @@ def parse_c0_status_body(body: bytes) -> dict:
     Confirmed byte map:
         [0]     = 0xC0 body_type
         [1]     = 0x01 sub-type (bit 0 = power)
-        [2]     = DHW target temperature (linear: value - 99)
+        [2]     = operating mode (high nibble), DHW target - 45 (low nibble)
         [3-10]  = zeros (unused zone/feature fields)
         [11]    = T2: water circuit temperature (XC0 sensor, drifts)
         [12]    = T1: DHW tank temperature (XC0 sensor, drifts)
