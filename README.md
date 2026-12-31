@@ -37,6 +37,8 @@ The **Power** switch provides a convenient way to turn the entire heat pump on o
 - **ON**: Restores operation to Heat + DHW mode
 - **OFF**: Disables all zones and DHW production
 
+**Ignored writes**: in DHW Only mode the unit ignores the heating target, and in Heat Only mode it ignores the DHW target. DHW targets above 55°C were not applied on the tested unit.
+
 **Note**: Individual zone powers (zone1_power, zone2_power, dhw_power) are read from the device and used to determine the current operating mode.
 
 **Assumed state** means the device accepts the SET command but doesn't report the value back in status queries. HA tracks what was last sent.

@@ -230,10 +230,10 @@ class TestDeviceSetAttribute:
         device._security._tcp_key = b"\x00" * 16
         return device, mock_sock
 
-    def _make_c0_response(self, device, dhw_target=47, heat_target=39.0, mode_nibble=0x9):
+    def _make_c0_response(self, device, dhw_target=47, heat_target=39.0, mode_nibble=0x9, power=True):
         c0_body = bytearray(25)
         c0_body[0] = 0xC0
-        c0_body[1] = 0x01
+        c0_body[1] = int(power)
         c0_body[2] = _encode_mode_dhw(mode_nibble, dhw_target)
         c0_body[18] = _encode_temp_heat(heat_target)
         aa_frame = build_frame(DEVICE_TYPE_C3, MessageType.SET, bytes(c0_body))
@@ -307,6 +307,18 @@ class TestTemperatureWriteKeepsMode:
         frame = build_set_command(**build.call_args.kwargs)
         dhw = 50 if name == "dhw_target_temp" else 48
         assert parse_frame(frame)["body"][2] == sent << 4 | (dhw - 45)
+
+
+    @pytest.mark.parametrize("power,flags", [(True, 0x43), (False, 0x42)])
+    def test_power_state_is_echoed(self, power, flags):
+        device, sock = TestDeviceSetAttribute()._setup_connected_device()
+        sock.recv.return_value = TestDeviceSetAttribute()._make_c0_response(device, power=power)
+        with patch(
+            "custom_components.midea_heatpump.midea.device.build_set_command",
+            wraps=build_set_command,
+        ) as build:
+            device.set_attribute("heat_target_temp", 38.0)
+        assert build.call_args.kwargs["flags"] == flags
 
 
 class TestPolling:

@@ -245,7 +245,7 @@ class MideaATWDevice:
     def set_attribute(self, name: str, value) -> dict:
         """Set a device attribute. Returns response dict. Thread-safe.
 
-        Temperature writes echo the current operating mode and both targets.
+        Temperature writes echo the current power state, operating mode and both targets.
         """
         with self._lock:
             if name in ("dhw_target_temp", "heat_target_temp"):
@@ -265,6 +265,8 @@ class MideaATWDevice:
                 kwargs["mode_nibble"] = MODE_NIBBLES.get(
                     current.get("mode"), current.get("mode_raw", 0) >> 4
                 )
+                # Flags bit 0 is power: with it set, a temperature write switches the unit on
+                kwargs["flags"] = 0x43 if current.get("power") else 0x42
                 cmd = build_set_command(**kwargs)
 
             elif name == "eco_mode":
